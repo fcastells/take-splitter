@@ -21,16 +21,23 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs, unquote
 
+__version__ = "0.2.0"
+APP_ID = "TakeSplitter"
+PORT_TRIES = 10  # if the usual port is taken by another program, try the next ones
 HOME = Path.home()
 IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
 SCRIPT_DIR = Path(__file__).resolve().parent
+FROZEN = bool(getattr(sys, "frozen", False))  # True in the packaged app
+BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", SCRIPT_DIR))
+QUIT = threading.Event()
 if IS_WIN:
     CACHE_ROOT = Path(os.environ.get("LOCALAPPDATA", HOME / "AppData" / "Local")) / "TakeSplitter"
 elif IS_MAC:
@@ -105,8 +112,7 @@ def native_dialog(kind: str):
         ps = ("Add-Type -AssemblyName System.Windows.Forms;"
               "$f=New-Object System.Windows.Forms.Form -Property @{TopMost=$true};" + body + ";"
               "if($d.ShowDialog($f) -eq 'OK'){[Console]::Out.Write(" + res + ")}")
-        r = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps], capture_output=True, text=True,
-                           creationflags=creation_flags())
+        r = run(["powershell", "-NoProfile", "-STA", "-Command", ps], capture_output=True, text=True)
         return r.stdout.strip() or None
     if shutil.which("zenity"):
         cmd = ["zenity", "--file-selection"] + (["--directory"] if kind == "folder" else [])
@@ -120,6 +126,7 @@ def creation_flags():
 
 
 def run(cmd, **kw):
+    kw.setdefault("stdin", subprocess.DEVNULL)
     return subprocess.run(cmd, creationflags=creation_flags(), **kw)
 
 
@@ -162,7 +169,7 @@ def get_env(video: Path, d: Path, track: int):
         return json.loads(f.read_text())
     p = subprocess.Popen(
         ["ffmpeg", "-v", "error", "-i", str(video), "-map", f"0:a:{track - 1}", "-ac", "1", "-ar", "8000",
-         "-f", "s16le", "-"], stdout=subprocess.PIPE, creationflags=creation_flags())
+         "-f", "s16le", "-"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, creationflags=creation_flags())
     win = int(8000 * ENV_STEP)
     env = []
     while True:
@@ -280,7 +287,7 @@ def export_take(video: Path, start, end, prefix, height, tracks=None, job=None):
     total = max(0.1, end - start)
     try:
         with tempfile.TemporaryFile() as err:
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, text=True, creationflags=creation_flags())
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err, text=True, creationflags=creation_flags())
             job["proc"] = proc
             if job.get("cancel"):
                 proc.kill()
@@ -319,6 +326,23 @@ def reveal_in_file_manager(target: Path, select: bool):
         subprocess.Popen(["open", "-R", p] if select else ["open", p])
     else:
         subprocess.Popen(["xdg-open", os.path.dirname(p) if select else p])
+
+
+def cancel_export(job):
+    if job and job["status"] == "working":
+        job["cancel"] = True
+        if job.get("proc"):
+            job["proc"].kill()
+
+
+def exporting() -> bool:
+    return any(j["status"] == "working" for j in list(EXPORTS.values()))
+
+
+def request_quit():
+    for job in list(EXPORTS.values()):
+        cancel_export(job)
+    QUIT.set()
 
 
 def under(root: Path, p: Path) -> bool:
@@ -367,12 +391,14 @@ class Handler(BaseHTTPRequestHandler):
         q = parse_qs(u.query)
         try:
             if u.path == "/":
-                body = PAGE.encode()
+                body = PAGE.replace("__VERSION__", __version__).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+            elif u.path == "/api/ping":
+                self.send_json({"app": APP_ID, "version": __version__})
             elif u.path == "/api/files":
                 files = []
                 root, od = video_dir(), out_dir().resolve()
@@ -476,6 +502,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- POST
     def do_POST(self):
+        global INITIAL
         if not self.host_ok() or "application/json" not in (self.headers.get("Content-Type") or ""):
             return self.send_error(403)
         u = urlparse(self.path)
@@ -500,12 +527,12 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/browse":
                 return self.send_json({"path": native_dialog("folder" if body.get("kind") == "folder" else "file")})
             if u.path == "/api/cancel":
-                job = EXPORTS.get(body.get("job"))
-                if job and job["status"] == "working":
-                    job["cancel"] = True
-                    if job.get("proc"):
-                        job["proc"].kill()
+                cancel_export(EXPORTS.get(body.get("job")))
                 return self.send_json({"ok": True})
+            if u.path == "/api/quit":
+                self.send_json({"ok": True})
+                self.wfile.flush()
+                return request_quit()
             if u.path == "/api/reveal":
                 od = out_dir()
                 f = Path(body.get("file") or "")
@@ -516,6 +543,9 @@ class Handler(BaseHTTPRequestHandler):
                     reveal_in_file_manager(od, False)
                 return self.send_json({"ok": True})
             v = self.video_from(body["path"])
+            if u.path == "/api/open":  # a second copy of the app was started with a video
+                INITIAL = str(v.resolve())
+                return self.send_json({"ok": True})
             if u.path == "/api/takes":
                 for key in ("takes", "trim"):
                     if key in body:
@@ -568,13 +598,14 @@ max-height:88vh;overflow:auto;line-height:1.5}.card h3{margin:0 0 8px}.card h4{m
 <header><b>Take Splitter</b><select id="files" style="max-width:480px"></select><button id="openBtn" class="primary">Open</button>
 <button id="pickFile" title="Open a video that is not in the list">Open other file…</button>
 <span style="flex:1"></span><span id="status" class="small"></span>
-<button id="setBtn" title="Where your recordings are and where exported takes go">Folders</button><button id="helpBtn">? Help</button></header>
+<button id="setBtn" title="Where your recordings are and where exported takes go">Folders</button><button id="helpBtn">? Help</button>
+<button id="quitBtn" title="Close Take Splitter">Quit</button></header>
 <div id="expPanel" class="modal" hidden><div class="card" style="width:520px">
 <h3 id="expTitle">Exporting…</h3><div id="expText"></div><div id="bar"><div id="fill"></div></div>
 <div style="text-align:right"><button id="expCancel">Cancel export</button> <button id="expShow" hidden>Show in folder</button> <button id="expClose" class="primary" hidden>Close</button></div>
 </div></div>
 <div id="helpPanel" class="modal" hidden><div class="card">
-<h3>How to use Take Splitter</h3>
+<h3>How to use Take Splitter <span class="small">version __VERSION__</span></h3>
 <div class="small">Everything stays on your computer. No account, no internet, nothing is uploaded.</div>
 <ol>
 <li><b>Open a recording.</b> Pick it in the list at the top (newest first) and press <b>Open</b>. The first time takes up to a minute while a playable copy is made and the loudness is measured; next time it opens at once. Not in the list? Use <b>Folders</b> to point to your recordings folder, or <b>Open other file…</b></li>
@@ -590,6 +621,8 @@ max-height:88vh;overflow:auto;line-height:1.5}.card h3{margin:0 0 8px}.card h4{m
 <li><i>Audio in exported file</i>: tick the tracks you want to hear in the export (normally 1, the full mix). Several ticked tracks are mixed together.</li></ul>
 <h4>Keys</h4>
 <div class="small"><kbd>Space</kbd> play/pause · <kbd>N</kbd>/<kbd>P</kbd> next/previous take · <kbd>R</kbd> replay take · <kbd>←</kbd><kbd>→</kbd> 2 s (Shift: 0.2 s) · <kbd>[</kbd> <kbd>]</kbd> start/end here · <kbd>S</kbd> split · <kbd>A</kbd> add · <kbd>M</kbd> merge · <kbd>Del</kbd> delete · <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Z</kbd> undo · <kbd>E</kbd> export. Mouse wheel on the timeline zooms; drag the empty area to pan.</div>
+<h4>Closing</h4>
+<div>Press <b>Quit</b> at the top right when you are done. Closing only the browser tab leaves Take Splitter running.</div>
 <div style="margin-top:14px;text-align:right"><button id="helpClose" class="primary">Got it</button></div>
 </div></div>
 <div id="setPanel" class="modal" hidden><div class="card" style="width:640px">
@@ -656,7 +689,8 @@ $('setSave').onclick=async()=>{try{await api('/api/settings',{video_dir:$('setVi
 $('pickFile').onclick=async()=>{try{const r=await api('/api/browse',{kind:'file'});if(!r.path)return;const s=$('files');
  let o=[...s.options].find(o=>o.value===r.path);if(!o){o=new Option(r.path,r.path);s.prepend(o)}s.value=r.path;open_()}
  catch(e){msg('Could not open a file chooser ('+e.message+'). Use Folders to point to the folder with your recording.')}};
-async function open_(){path=$('files').value;if(!path)return;$('status').textContent='';v.removeAttribute('src');
+async function open_(){try{await openVideo()}catch(e){msg('Error: '+e.message)}}
+async function openVideo(){path=$('files').value;if(!path)return;$('status').textContent='';v.removeAttribute('src');
  while(true){const st=await api('/api/status?path='+encodeURIComponent(path));
   if(st.status==='error'){msg('Error: '+st.msg);return}
   msg(st.msg);if(st.status==='ready')break;await new Promise(r=>setTimeout(r,800))}
@@ -788,7 +822,10 @@ $('expCancel').onclick=()=>job&&api('/api/cancel',{job}).catch(()=>{});$('expClo
 $('expShow').onclick=reveal;$('reveal').onclick=reveal;
 $('mTakes').onclick=()=>setMode('takes');$('mWhole').onclick=()=>setMode('whole');
 $('mergeBtn').onclick=merge;$('delBtn').onclick=del;$('undoBtn').onclick=undo;
-$('exportBtn').onclick=exportSel;$('detect').onclick=()=>detect(false);$('openBtn').onclick=open_;
+$('exportBtn').onclick=exportSel;
+$('quitBtn').onclick=async()=>{if(exporting&&!confirm('An export is running. Quit and cancel it?'))return;
+ try{await api('/api/quit',{})}catch(e){}
+ document.body.innerHTML='<div style="padding:40px;font-size:16px">Take Splitter is closed. You can close this tab.</div>';path=null};$('detect').onclick=()=>detect(false);$('openBtn').onclick=open_;
 document.onkeydown=e=>{if(['INPUT','SELECT'].includes(e.target.tagName)&&e.key!=='Escape')return;
  if(document.querySelector('.modal:not([hidden])'))return;const k=e.key,takesMode=mode==='takes';
  if(e.ctrlKey||e.metaKey){if(k==='z'||k==='Z'){e.preventDefault();undo()}return}
@@ -808,26 +845,138 @@ document.onkeydown=e=>{if(['INPUT','SELECT'].includes(e.target.tagName)&&e.key!=
  else if(k==='e'||k==='E')exportSel()};
 // stop only when playback crosses the end, so you can press play again to hear what comes after
 v.addEventListener('timeupdate',()=>{const now=v.currentTime,t=takes[sel];if($('stopEnd').checked&&!v.paused&&t&&prevT<t.e&&now>=t.e)v.pause();prevT=now});
-(function tick(){if(path)render();requestAnimationFrame(tick)})();
+(function tick(){if(path&&cv.isConnected)render();requestAnimationFrame(tick)})();
 window.onresize=render;init();
 </script></body></html>"""
 
 
-def main():
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    # On Windows "reuse address" lets two programs share one port, so it must be off there.
+    allow_reuse_address = not IS_WIN
+
+
+def url_for(port):
+    return f"http://127.0.0.1:{port}"
+
+
+def call_app(port, path, body=None):
+    """Talk to a copy of Take Splitter already running on this port (no proxy: it is local)."""
+    req = urllib.request.Request(url_for(port) + path, data=None if body is None else json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=0.5) as r:
+        return json.loads(r.read())
+
+
+def find_running(first_port):
+    for port in range(first_port, first_port + PORT_TRIES):
+        try:
+            if call_app(port, "/api/ping").get("app") == APP_ID:
+                return port
+        except (OSError, ValueError, AttributeError):
+            pass
+    return None
+
+
+def start_server(first_port):
+    for port in range(first_port, first_port + PORT_TRIES):
+        try:
+            return Server(("127.0.0.1", port), Handler)
+        except OSError:
+            pass
+    raise RuntimeError(f"Ports {first_port} to {first_port + PORT_TRIES - 1} are all in use.")
+
+
+def add_ffmpeg_to_path():
+    """A "bin" folder inside the app or next to this file, then PATH (plus Homebrew folders on a Mac)."""
+    extra = [str(BUNDLE_DIR / "bin"), str(SCRIPT_DIR / "bin")]
+    path = os.environ.get("PATH", "")
+    if IS_MAC:
+        path = os.pathsep.join([path, "/opt/homebrew/bin", "/usr/local/bin"])
+    os.environ["PATH"] = os.pathsep.join(extra + [path])
+    for tool in ("ffmpeg", "ffprobe"):
+        if not shutil.which(tool):
+            hint = ("Mac: install Homebrew (brew.sh), then run:  brew install ffmpeg" if IS_MAC else
+                    "Windows: run in a terminal:  winget install Gyan.FFmpeg   (then open a new terminal)" if IS_WIN else
+                    "Linux: install ffmpeg with your package manager, e.g.  sudo apt install ffmpeg")
+            raise RuntimeError(f"{tool} was not found. Take Splitter needs ffmpeg.\n{hint}\n"
+                               "(Or put ffmpeg and ffprobe in a folder named 'bin' next to take_splitter.py.)")
+
+
+def run_window(url, open_browser):
+    """The small window of the packaged app: shows it is running, reopens the page, quits."""
+    import tkinter as tk
+    from tkinter import messagebox
+
+    root = tk.Tk()
+    root.title("Take Splitter")
+    root.resizable(False, False)
+    frame = tk.Frame(root, padx=28, pady=20)
+    frame.pack()
+    tk.Label(frame, text="Take Splitter is running", font=("", 14, "bold")).pack()
+    tk.Label(frame, text=f"It works in your web browser.\n{url}\nVersion {__version__}").pack(pady=8)
+
+    def quit_app():
+        if exporting() and not messagebox.askyesno("Take Splitter", "An export is running. Quit and cancel it?"):
+            return
+        request_quit()
+
+    buttons = tk.Frame(frame)
+    buttons.pack()
+    tk.Button(buttons, text="Open in browser", command=open_browser, width=16).pack(side="left", padx=4)
+    tk.Button(buttons, text="Quit", command=quit_app, width=10).pack(side="left", padx=4)
+    root.protocol("WM_DELETE_WINDOW", quit_app)
+    if IS_MAC:
+        root.createcommand("::tk::mac::ReopenApplication", lambda: (root.deiconify(), open_browser()))
+        root.createcommand("::tk::mac::Quit", quit_app)
+
+    def watch():  # Quit pressed in the web page
+        if QUIT.is_set():
+            root.destroy()
+        else:
+            root.after(200, watch)
+
+    watch()
+    root.mainloop()
+
+
+def fail(message, window):
+    if window:
+        try:
+            import tkinter as tk
+            from tkinter import messagebox
+
+            root = tk.Tk()
+            root.withdraw()
+            messagebox.showerror("Take Splitter", message)
+            root.destroy()
+        except Exception:  # noqa
+            pass
+    sys.exit("\n" + message)
+
+
+def main(argv=None):
     global INITIAL, PORT, CACHE_ROOT, OUT_OVERRIDE
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(prog="take_splitter")
     ap.add_argument("video", nargs="?")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--clear-cache", action="store_true", help="delete the playable copies (settings are kept)")
     ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--window", action=argparse.BooleanOptionalAction, default=FROZEN,
+                    help="show the small control window (on by default in the packaged app)")
     ap.add_argument("--out", help="folder for exported takes (overrides the setting in the page)")
     ap.add_argument("--data-dir", help="where to keep the cache and settings (default: system cache folder)")
-    a = ap.parse_args()
+    ap.add_argument("--version", action="version", version=__version__)
+    a = ap.parse_args(argv)
     PORT = a.port
     if a.data_dir:
         CACHE_ROOT = Path(a.data_dir)
     if a.out:
         OUT_OVERRIDE = Path(a.out)
+    if sys.stdout is None or sys.stderr is None:  # packaged app without a console
+        CACHE_ROOT.mkdir(parents=True, exist_ok=True)
+        sys.stdout = sys.stderr = open(CACHE_ROOT / "app.log", "w", encoding="utf-8", buffering=1)
     if a.clear_cache:
         if CACHE_ROOT.exists():
             for d in CACHE_ROOT.iterdir():
@@ -835,33 +984,55 @@ def main():
                     shutil.rmtree(d, ignore_errors=True)
         print("Cache cleared:", CACHE_ROOT)
         return
-    # Find ffmpeg: a "bin" folder next to this file, then PATH (plus the usual Homebrew folders on a Mac).
-    extra = [str(SCRIPT_DIR / "bin")]
-    if IS_MAC:
-        extra += ["/opt/homebrew/bin", "/usr/local/bin"]
-    os.environ["PATH"] = os.pathsep.join(extra + [os.environ.get("PATH", "")])
-    for tool in ("ffmpeg", "ffprobe"):
-        if not shutil.which(tool):
-            hint = ("Mac: install Homebrew (brew.sh), then run:  brew install ffmpeg" if IS_MAC else
-                    "Windows: run in a terminal:  winget install Gyan.FFmpeg   (then open a new terminal)" if IS_WIN else
-                    "Linux: install ffmpeg with your package manager, e.g.  sudo apt install ffmpeg")
-            sys.exit(f"\n{tool} was not found. Take Splitter needs ffmpeg.\n{hint}\n"
-                     f"(Or put ffmpeg and ffprobe in a folder named 'bin' next to take_splitter.py.)")
-    load_settings()
-    purge_old_cache()
-    if a.video:
-        INITIAL = str(Path(clean_path(a.video)).resolve())
-    srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    url = f"http://127.0.0.1:{PORT}"
-    print("Take Splitter running at", url, "(close this window or press Ctrl+C to stop)")
+    video = str(Path(clean_path(a.video)).resolve()) if a.video else None
+
+    # Only one copy at a time: if it is already running, just show it.
+    running = find_running(a.port)
+    if running:
+        if video:
+            try:
+                call_app(running, "/api/open", {"path": video})
+            except (OSError, ValueError):
+                pass
+        print("Take Splitter is already running at", url_for(running))
+        if not a.no_browser:
+            webbrowser.open(url_for(running))
+        return
+
+    try:
+        add_ffmpeg_to_path()
+        load_settings()
+        purge_old_cache()
+        INITIAL = video
+        QUIT.clear()
+        srv = start_server(a.port)
+    except Exception as e:  # noqa
+        fail(str(e), a.window)
+    PORT = srv.server_address[1]
+    url = url_for(PORT)
+    print("Take Splitter running at", url, "(press Quit in the page, or Ctrl+C here, to stop)")
     print("Recordings folder:", video_dir())
     print("Exports go to:    ", out_dir())
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    def open_browser():
+        webbrowser.open(url)
+
     if not a.no_browser:
-        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+        threading.Timer(0.6, open_browser).start()
     try:
-        srv.serve_forever()
+        if a.window:
+            run_window(url, open_browser)
+        else:
+            while not QUIT.wait(0.5):
+                pass
     except KeyboardInterrupt:
         pass
+    finally:
+        request_quit()
+        time.sleep(0.3)  # let the reply to "Quit" reach the page and cancelled exports clean up
+        srv.shutdown()
+        srv.server_close()
 
 
 if __name__ == "__main__":

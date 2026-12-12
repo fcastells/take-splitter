@@ -1,0 +1,11 @@
+Take Splitter is licensed under the GNU General Public License v3.0 (see LICENSE).
+
+The downloadable app includes ffmpeg and ffprobe, unmodified, built with libx264 and
+licensed under the GNU GPL (see https://ffmpeg.org/legal.html).
+
+  Source code:   https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
+  x264 source:   https://code.videolan.org/videolan/x264
+  Windows build: https://github.com/GyanD/codexffmpeg/releases/tag/9.1
+  Mac build:     https://ffmpeg.martin-riedl.de/
+
+It also includes Python (PSF License) and Tcl/Tk (Tcl/Tk License), packaged with PyInstaller.

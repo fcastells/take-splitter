@@ -1,0 +1,106 @@
+"""The app as a whole, over its local web interface."""
+import subprocess
+import time
+import urllib.error
+from pathlib import Path
+from urllib.parse import quote
+
+import pytest
+
+import take_splitter as ts
+from conftest import app_command
+
+
+def open_video(app, video):
+    query = "?path=" + quote(str(video))
+    for _ in range(150):
+        job = app.get("/api/status" + query)
+        assert job["status"] != "error", job["msg"]
+        if job["status"] == "ready":
+            return app.get("/api/state" + query)
+        time.sleep(0.2)
+    raise AssertionError("the video never became ready")
+
+
+def export(app, video, **extra):
+    body = {"path": str(video), "start": 8, "end": 13, "prefix": "", "height": None, "tracks": [1], **extra}
+    job = app.post("/api/export", body)["job"]
+    for _ in range(300):
+        state = app.get("/api/export_status?job=" + job)
+        if state["status"] != "working":
+            return state
+        time.sleep(0.2)
+    raise AssertionError("the export never finished")
+
+
+def duration(path):
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+                       capture_output=True, text=True, check=True)
+    return float(r.stdout)
+
+
+def test_page_and_version(app):
+    assert app.get("/api/ping") == {"app": "TakeSplitter", "version": ts.__version__}
+    with app.request("/") as r:
+        page = r.read().decode()
+    assert f"version {ts.__version__}" in page and "__VERSION__" not in page
+
+
+def test_open_and_export(app, video):
+    state = open_video(app, video)
+    assert state["duration"] == pytest.approx(20, abs=0.5)
+    assert len(state["env"]) > 150
+
+    first = export(app, video)
+    assert first["status"] == "done", first.get("msg")
+    assert Path(first["file"]).name == "practice session.mp4"
+    assert duration(first["file"]) == pytest.approx(5, abs=0.3)
+
+    second = export(app, video, height="720")
+    assert Path(second["file"]).name == "practice session (2).mp4"
+    assert not list(app.out.glob("*.part.mp4"))
+
+
+def test_takes_and_trim_are_remembered(app, video):
+    open_video(app, video)
+    app.post("/api/takes", {"path": str(video), "takes": [{"s": 1, "e": 2}]})
+    app.post("/api/takes", {"path": str(video), "trim": {"s": 2, "e": 18}})
+    state = open_video(app, video)
+    assert state["takes"] == [{"s": 1, "e": 2}] and state["trim"] == {"s": 2, "e": 18}
+
+
+def test_requests_from_elsewhere_are_refused(app):
+    for headers, body in (({"Host": "evil.example"}, None), ({"Content-Type": "text/plain"}, {})):
+        with pytest.raises(urllib.error.HTTPError) as error:
+            app.request("/api/quit" if body == {} else "/api/ping", body, headers)
+        assert error.value.code == 403
+
+
+def test_second_copy_hands_over(app, video):
+    second = subprocess.run(app_command() + app.args + [str(video)], timeout=60)
+    assert second.returncode == 0
+    assert app.get("/api/files")["initial"] == str(video.resolve())
+    assert app.proc.poll() is None
+
+
+def test_quit(app):
+    assert app.post("/api/quit", {}) == {"ok": True}
+    assert app.proc.wait(timeout=20) == 0
+
+
+def test_window_mode_starts_and_quits(app, tmp_path):
+    """The packaged app has a small window: make sure it can open (needs a desktop session)."""
+    app.post("/api/quit", {})
+    app.proc.wait(timeout=20)
+    app.proc = subprocess.Popen(app_command() + [a for a in app.args if a != "--no-window"] + ["--window"])
+    for _ in range(150):
+        try:
+            app.get("/api/ping")
+            break
+        except OSError:
+            assert app.proc.poll() is None, "the app stopped while opening its window"
+            time.sleep(0.2)
+    time.sleep(1)
+    assert app.proc.poll() is None, "the app stopped while opening its window"
+    app.post("/api/quit", {})
+    assert app.proc.wait(timeout=20) == 0

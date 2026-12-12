@@ -1,0 +1,7 @@
+TAKE SPLITTER - first time on Windows
+
+1. Unzip the whole folder somewhere you like (do not run it from inside the zip).
+2. Double-click "Take Splitter.exe".
+3. If Windows says "Windows protected your PC": click "More info", then "Run anyway".
+
+A small window appears and the app opens in your web browser. Nothing is uploaded.
