@@ -11,6 +11,7 @@ Works on Windows, macOS and Linux.
 """
 import argparse
 import array
+import atexit
 import hashlib
 import json
 import math
@@ -1037,6 +1038,22 @@ def bring_forward(window, new_video):
         print("Could not bring the window forward:", e)
 
 
+def wake_mac_event_loop():
+    """On a Mac the window's event loop only stops when one more event arrives, which may never come: send one."""
+    try:
+        import AppKit
+        from PyObjCTools import AppHelper
+
+        def post():
+            make = AppKit.NSEvent.otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2_
+            event = make(getattr(AppKit, "NSEventTypeApplicationDefined", 15), AppKit.NSMakePoint(0, 0), 0, 0, 0, None, 0, 0, 0)
+            AppKit.NSApplication.sharedApplication().postEvent_atStart_(event, True)
+
+        AppHelper.callAfter(post)
+    except Exception as e:  # noqa
+        print("Could not wake the event loop:", e)
+
+
 def run_native_window(webview, url):
     """The page in the app's own window (Edge WebView2 on Windows, WebKit on a Mac).
     Returns False if the window could not be shown, so the caller can use the browser instead."""
@@ -1061,13 +1078,22 @@ def run_native_window(webview, url):
     def restored():
         window.ts_minimized = False
 
+    finished = threading.Event()
+
     def watch():  # Quit pressed in the page, or confirmed while exporting
         QUIT.wait()
         try:
             window.destroy()
         except Exception:  # noqa: already closed
             pass
+        if IS_MAC:
+            window.events.closed.wait(5)
+            wake_mac_event_loop()
+        if not finished.wait(15):  # last resort, so the app never stays running without a window
+            print("The window did not stop; quitting.")
+            os._exit(0)
 
+    atexit.register(request_quit)  # Quit in the Mac menu ends the program from inside the window code
     window.events.closing += closing
     window.events.closed += request_quit
     window.events.minimized += minimized
@@ -1083,6 +1109,7 @@ def run_native_window(webview, url):
         return False
     finally:
         WINDOW = None
+        finished.set()
     return True
 
 
