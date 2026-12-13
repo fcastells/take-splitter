@@ -31,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs, unquote
 
-__version__ = "0.3.1"
+__version__ = "0.4.0"
 APP_ID = "TakeSplitter"
 PORT_TRIES = 10  # if the usual port is taken by another program, try the next ones
 HOME = Path.home()
