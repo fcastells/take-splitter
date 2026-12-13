@@ -1,4 +1,5 @@
 import socket
+import sys
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,35 @@ def test_busy_port_moves_to_the_next_one():
 
 def test_nothing_running():
     assert ts.find_running(free_port()) is None
+
+
+def test_no_pywebview_means_browser(monkeypatch):
+    monkeypatch.setitem(sys.modules, "webview", None)  # as if it were not installed
+    assert ts.load_webview() is None
+
+
+class FakeWindow:
+    def __init__(self, answer):
+        self.answer, self.calls = answer, []
+
+    def create_file_dialog(self, dialog_type, directory="", file_types=()):
+        self.calls.append((dialog_type, file_types))
+        return self.answer
+
+
+def test_window_file_chooser():
+    webview = pytest.importorskip("webview")
+    from webview.util import parse_file_type
+
+    for f in ts.VIDEO_TYPES:
+        parse_file_type(f)  # pywebview refuses filters in any other shape
+    window = FakeWindow(("/videos/a.mp4",))
+    assert ts.window_dialog(window, "file") == "/videos/a.mp4"
+    assert window.calls[0][0] == webview.FileDialog.OPEN and "*.mp4" in window.calls[0][1][0]
+    folder = FakeWindow("/videos")
+    assert ts.window_dialog(folder, "folder") == "/videos"
+    assert folder.calls[0][0] == webview.FileDialog.FOLDER
+    assert ts.window_dialog(FakeWindow(None), "file") is None
 
 
 def test_export_writes_outside_the_export_folder_first(tmp_path, video, monkeypatch):

@@ -48,6 +48,11 @@ LINUX
   Install python3 and ffmpeg with your package manager, then run
       python3 take_splitter.py
 
+OPTIONAL: ITS OWN WINDOW
+  Take Splitter opens in your web browser. To have it in its own window
+  instead, install pywebview once (Windows: python, Mac: python3):
+      python -m pip install pywebview
+
 No Homebrew or winget? Any ffmpeg download works if you put the files
 "ffmpeg" and "ffprobe" (ffmpeg.exe and ffprobe.exe on Windows) in a folder
 named "bin" next to take_splitter.py.
@@ -55,8 +60,9 @@ named "bin" next to take_splitter.py.
 
 USING IT
 --------
-A window opens, then your web browser opens at http://127.0.0.1:8765 (the
-address only works on your own computer). Press "? Help" in the page any time.
+Your web browser opens at http://127.0.0.1:8765 (the address only works on
+your own computer), or the app's own window if pywebview is installed. Press
+"? Help" in the page any time.
 
 1. Pick your recording in the list at the top, press Open. First time takes up
    to a minute. If the list is empty or your video is elsewhere: press
