@@ -52,8 +52,14 @@ python packaging/fetch_ffmpeg.py
 python packaging/build.py
 ```
 
-To release: set `__version__` in `take_splitter.py`, then push a tag such as `v0.2.0`.
-The pipeline tests and builds on Windows only and creates a draft release with the Windows zip, to publish by hand.
+To release (one click): on GitHub, Actions > Release > Run workflow, keep branch `main`, type the version
+(such as `0.4.0`) and run. Or from a terminal: `gh workflow run release.yml --ref main -f version=0.4.0`.
+It checks that `__version__` in `take_splitter.py` says the same version (tick "bump" to have it change the
+version on main for you), tests and builds on Windows, then creates the tag `v0.4.0` and publishes the
+release with the Windows zip. It takes about as long as a Windows build. Nothing is tagged if a step fails.
+
+The old way still works: set `__version__`, then push a tag such as `v0.4.0`. That makes a draft release
+with the Windows zip, to publish by hand.
 To add the Mac zips to a release (draft or published): on GitHub, Actions > Test and build > Run workflow,
 choose the tag under "Use workflow from", keep "mac", and run. Both Mac zips are added to that release.
 
