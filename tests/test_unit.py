@@ -1,4 +1,7 @@
 import socket
+from pathlib import Path
+
+import pytest
 
 import take_splitter as ts
 from conftest import free_port
@@ -23,3 +26,39 @@ def test_busy_port_moves_to_the_next_one():
 
 def test_nothing_running():
     assert ts.find_running(free_port()) is None
+
+
+def test_export_writes_outside_the_export_folder_first(tmp_path, video, monkeypatch):
+    # ffmpeg must not write into the export folder itself: on Windows, "Controlled folder access"
+    # can block ffmpeg.exe in Videos and it then fails with "No such file or directory".
+    out = tmp_path / "Takes"
+    monkeypatch.setattr(ts, "OUT_OVERRIDE", out)
+    monkeypatch.setattr(ts, "CACHE_ROOT", tmp_path / "data")
+    seen = []
+    real_popen = ts.subprocess.Popen
+
+    def spy(cmd, *a, **kw):
+        seen.append(Path(cmd[-1]))
+        return real_popen(cmd, *a, **kw)
+
+    monkeypatch.setattr(ts.subprocess, "Popen", spy)
+    made = ts.export_take(video, 0, 2, "Orbit Method M4 L6", None)
+    assert made == out / "Orbit Method M4 L6.mp4" and made.stat().st_size > 0
+    assert not seen[0].is_relative_to(out)
+    assert list(out.iterdir()) == [made]
+    assert not list((tmp_path / "data").rglob("*.part.mp4"))
+
+
+def test_export_explains_when_the_folder_refuses_the_file(tmp_path, video, monkeypatch):
+    out = tmp_path / "Takes"
+    monkeypatch.setattr(ts, "OUT_OVERRIDE", out)
+    monkeypatch.setattr(ts, "CACHE_ROOT", tmp_path / "data")
+
+    def refuse(src, dst):
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(ts.shutil, "move", refuse)
+    with pytest.raises(RuntimeError, match="Could not save the take in .*Takes"):
+        ts.export_take(video, 0, 2, "take", None)
+    assert not list(out.iterdir())
+    assert not list((tmp_path / "data").rglob("*.part.mp4"))
