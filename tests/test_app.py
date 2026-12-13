@@ -127,7 +127,7 @@ def test_window_mode_starts_and_quits(app):
     for _ in range(150):
         try:
             state = app.get("/api/window")
-            if state["window"] != "native" or state["page_loads"] >= 1:
+            if state["window"] in ("none", "control") or state["page_loads"] >= 1:
                 break
         except OSError:
             pass
