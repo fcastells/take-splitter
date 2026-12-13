@@ -1,5 +1,6 @@
 import socket
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -55,3 +56,59 @@ def test_window_file_chooser():
     assert ts.window_dialog(folder, "folder") == "/videos"
     assert folder.calls[0][0] == webview.FileDialog.FOLDER
     assert ts.window_dialog(FakeWindow(None), "file") is None
+
+
+def test_export_writes_outside_the_export_folder_first(tmp_path, video, monkeypatch):
+    # ffmpeg must not write into the export folder itself: on Windows, "Controlled folder access"
+    # can block ffmpeg.exe in Videos and it then fails with "No such file or directory".
+    out = tmp_path / "Takes"
+    monkeypatch.setattr(ts, "OUT_OVERRIDE", out)
+    monkeypatch.setattr(ts, "CACHE_ROOT", tmp_path / "data")
+    seen = []
+    real_popen = ts.subprocess.Popen
+
+    def spy(cmd, *a, **kw):
+        seen.append(Path(cmd[-1]))
+        return real_popen(cmd, *a, **kw)
+
+    monkeypatch.setattr(ts.subprocess, "Popen", spy)
+    made = ts.export_take(video, 0, 2, "Orbit Method M4 L6", None)
+    assert made == out / "Orbit Method M4 L6.mp4" and made.stat().st_size > 0
+    assert not seen[0].is_relative_to(out)
+    assert list(out.iterdir()) == [made]
+    assert not list((tmp_path / "data").rglob("*.part.mp4"))
+
+
+def test_export_explains_when_the_folder_refuses_the_file(tmp_path, video, monkeypatch):
+    out = tmp_path / "Takes"
+    monkeypatch.setattr(ts, "OUT_OVERRIDE", out)
+    monkeypatch.setattr(ts, "CACHE_ROOT", tmp_path / "data")
+
+    def refuse(src, dst):
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(ts.shutil, "move", refuse)
+    with pytest.raises(RuntimeError, match="Could not save the take in .*Takes"):
+        ts.export_take(video, 0, 2, "take", None)
+    assert not list(out.iterdir())
+    assert not list((tmp_path / "data").rglob("*.part.mp4"))
+
+
+def test_export_stops_before_encoding_when_the_folder_refuses_files(tmp_path, video, monkeypatch):
+    out = tmp_path / "Takes"
+    monkeypatch.setattr(ts, "OUT_OVERRIDE", out)
+    monkeypatch.setattr(ts, "CACHE_ROOT", tmp_path / "data")
+    real_touch = Path.touch
+
+    def refuse(self, *a, **kw):
+        if self.parent == out:
+            raise PermissionError(13, "Access is denied")
+        return real_touch(self, *a, **kw)
+
+    def no_ffmpeg(*a, **kw):
+        raise AssertionError("ffmpeg should not run")
+
+    monkeypatch.setattr(Path, "touch", refuse)
+    monkeypatch.setattr(ts.subprocess, "Popen", no_ffmpeg)
+    with pytest.raises(RuntimeError, match="Could not save the take in .*Takes"):
+        ts.export_take(video, 0, 2, "take", None)

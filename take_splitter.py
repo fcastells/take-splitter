@@ -30,7 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs, unquote
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 APP_ID = "TakeSplitter"
 PORT_TRIES = 10  # if the usual port is taken by another program, try the next ones
 HOME = Path.home()
@@ -315,14 +315,25 @@ def suggest_gain(video: Path, start, end, tracks=None):
 def export_take(video: Path, start, end, prefix, height, tracks=None, gain=0, job=None):
     job = job if job is not None else {}
     od = out_dir()
-    od.mkdir(parents=True, exist_ok=True)
+    try:
+        od.mkdir(parents=True, exist_ok=True)
+        probe = od / f".takesplitter-{uuid.uuid4().hex}.tmp"  # find out now, not after a long encode
+        probe.touch(exist_ok=False)
+        probe.unlink()
+    except OSError as e:
+        raise RuntimeError(cannot_save_message(od, e)) from e
     base = safe_name(prefix) if prefix else safe_name(video.stem)
     out = od / f"{base}.mp4"
     n = 2
     while out.exists():  # never overwrite an earlier export
         out = od / f"{base} ({n}).mp4"
         n += 1
-    part = od / f"{out.stem}.part.mp4"
+    # ffmpeg writes into the app's own data folder first, and the app moves the finished file into place.
+    # On Windows, "Controlled folder access" can stop ffmpeg.exe from writing into Videos or Documents,
+    # and ffmpeg then reports a misleading "No such file or directory".
+    work = CACHE_ROOT / "exporting"
+    work.mkdir(parents=True, exist_ok=True)
+    part = work / f"{uuid.uuid4().hex}.part.mp4"
     tracks = [int(t) for t in (tracks or [1])]
     cmd = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", f"{start:.3f}", "-i", str(video), "-t", f"{end - start:.3f}"]
     vf = f"scale=-2:{int(height)}:flags=lanczos" if height else None
@@ -359,11 +370,28 @@ def export_take(video: Path, start, end, prefix, height, tracks=None, gain=0, jo
             if proc.returncode != 0:
                 err.seek(0)
                 raise RuntimeError(err.read().decode(errors="replace")[-400:])
-        part.replace(out)
+        try:
+            shutil.move(str(part), str(out))
+        except OSError as e:
+            if out.exists():
+                out.unlink()
+            raise RuntimeError(cannot_save_message(od, e)) from e
     finally:
         if part.exists():
             part.unlink()
     return out
+
+
+def cannot_save_message(folder: Path, err: OSError) -> str:
+    msg = f"Could not save the take in {folder} ({err.strerror or err})."
+    if IS_WIN:
+        msg += (" Windows' ransomware protection may be blocking it. In Windows Security, open"
+                " Virus & threat protection > Manage ransomware protection > Allow an app through"
+                f" Controlled folder access, and add {Path(sys.executable).name}."
+                " Or choose an export folder outside Videos and Documents in Settings.")
+    else:
+        msg += " Check that you can write there, or choose another export folder in Settings."
+    return msg
 
 
 def run_export(job, video, args):
