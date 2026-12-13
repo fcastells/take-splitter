@@ -3,9 +3,10 @@
 timeline, jump from take to take, and export the chosen take as an MP4.
 
 Local only: nothing is uploaded, no account, no internet needed.
-Needs Python 3 (standard library only) and ffmpeg/ffprobe (on PATH, or in a "bin" folder next to this file).
+Needs Python 3 and ffmpeg/ffprobe (on PATH, or in a "bin" folder next to this file).
+Optional: pywebview (pip install pywebview) shows the app in its own window; without it, it opens in the browser.
 Run:  python take_splitter.py [optional video file]      (Mac: python3 take_splitter.py)
-Then open http://127.0.0.1:8765 (it opens by itself). Press "? Help" in the page for instructions.
+The page is served at http://127.0.0.1:8765. Press "? Help" in the page for instructions.
 Works on Windows, macOS and Linux.
 """
 import argparse
@@ -56,6 +57,10 @@ PORT = 8765
 EXPORTS = {}  # export job id -> progress dict
 SETTINGS = {}  # {"video_dir": str, "out_dir": str}, saved in CACHE_ROOT/settings.json
 OUT_OVERRIDE = None  # set by --out
+WINDOW = None  # the app window (pywebview) while it is open
+WINDOW_KIND = "none"  # "native" (own window), "control" (small window + browser) or "none" (browser only)
+PAGE_LOADS = 0  # how many times the page was served (lets the tests see that the window shows it)
+VIDEO_TYPES = ("Video files (" + ";".join("*" + e for e in sorted(EXTS)) + ")", "All files (*.*)")
 
 
 def load_settings():
@@ -119,6 +124,20 @@ def native_dialog(kind: str):
         r = subprocess.run(cmd, capture_output=True, text=True)
         return r.stdout.strip() or None
     raise RuntimeError("No file chooser available here: type or paste the path instead.")
+
+
+def window_dialog(window, kind: str):
+    """The folder/file chooser of the app window. Returns a path, or None if cancelled."""
+    import webview
+
+    start = str(video_dir()) if video_dir().is_dir() else ""
+    if kind == "folder":
+        r = window.create_file_dialog(webview.FileDialog.FOLDER, directory=start)
+    else:
+        r = window.create_file_dialog(webview.FileDialog.OPEN, directory=start, file_types=VIDEO_TYPES)
+    if not r:
+        return None
+    return str(r if isinstance(r, str) else r[0])
 
 
 def creation_flags():
@@ -423,12 +442,14 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- GET
     def do_GET(self):
+        global PAGE_LOADS
         if not self.host_ok():
             return self.send_error(403)
         u = urlparse(self.path)
         q = parse_qs(u.query)
         try:
             if u.path == "/":
+                PAGE_LOADS += 1
                 body = PAGE.replace("__VERSION__", __version__).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -437,6 +458,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(body)
             elif u.path == "/api/ping":
                 self.send_json({"app": APP_ID, "version": __version__})
+            elif u.path == "/api/window":
+                self.send_json({"window": WINDOW_KIND, "page_loads": PAGE_LOADS})
             elif u.path == "/api/files":
                 files = []
                 root, od = video_dir(), out_dir().resolve()
@@ -565,7 +588,9 @@ class Handler(BaseHTTPRequestHandler):
                 save_settings()
                 return self.send_json({"ok": True})
             if u.path == "/api/browse":
-                return self.send_json({"path": native_dialog("folder" if body.get("kind") == "folder" else "file")})
+                kind = "folder" if body.get("kind") == "folder" else "file"
+                window = WINDOW
+                return self.send_json({"path": window_dialog(window, kind) if window else native_dialog(kind)})
             if u.path == "/api/cancel":
                 cancel_export(EXPORTS.get(body.get("job")))
                 return self.send_json({"ok": True})
@@ -582,8 +607,15 @@ class Handler(BaseHTTPRequestHandler):
                     od.mkdir(parents=True, exist_ok=True)
                     reveal_in_file_manager(od, False)
                 return self.send_json({"ok": True})
+            if u.path == "/api/show":  # a second copy of the app was started: bring this one forward
+                if body.get("path"):
+                    INITIAL = str(self.video_from(body["path"]).resolve())
+                window = WINDOW
+                if window:
+                    threading.Thread(target=bring_forward, args=(window, bool(body.get("path"))), daemon=True).start()
+                return self.send_json({"ok": True, "shown": window is not None})
             v = self.video_from(body["path"])
-            if u.path == "/api/open":  # a second copy of the app was started with a video
+            if u.path == "/api/open":  # the same without bringing forward, kept for older copies
                 INITIAL = str(v.resolve())
                 return self.send_json({"ok": True})
             if u.path == "/api/takes":
@@ -973,8 +1005,89 @@ def add_ffmpeg_to_path():
                                "(Or put ffmpeg and ffprobe in a folder named 'bin' next to take_splitter.py.)")
 
 
-def run_window(url, open_browser):
-    """The small window of the packaged app: shows it is running, reopens the page, quits."""
+def load_webview():
+    """pywebview, if it is installed and can show the page here; otherwise None (then the browser is used)."""
+    try:
+        import webview
+    except Exception:  # noqa: not installed (running from the source code), or broken
+        return None
+    if IS_WIN:
+        try:
+            from webview.platforms import winforms
+        except Exception as e:  # noqa
+            print("The app window is not available:", e)
+            return None
+        if winforms.renderer != "edgechromium":  # never fall back to the old Internet Explorer engine
+            print("The app window needs Microsoft Edge WebView2; using the browser instead.")
+            return None
+    return webview
+
+
+def bring_forward(window, new_video):
+    """Show the window in front (a second copy of the app was started), and open the video it was given."""
+    try:
+        if getattr(window, "ts_minimized", False):
+            window.restore()
+        window.show()
+        window.on_top = True  # Windows does not let a program simply take the focus
+        window.on_top = False
+        if new_video:
+            window.evaluate_js("loadFiles(true)")
+    except Exception as e:  # noqa
+        print("Could not bring the window forward:", e)
+
+
+def run_native_window(webview, url):
+    """The page in the app's own window (Edge WebView2 on Windows, WebKit on a Mac).
+    Returns False if the window could not be shown, so the caller can use the browser instead."""
+    global WINDOW
+    window = webview.create_window("Take Splitter", url, width=1280, height=860, min_size=(820, 560),
+                                   text_select=True, zoomable=True)
+
+    def closing():
+        if QUIT.is_set() or not exporting():
+            return True
+
+        def ask():  # not in the closing handler itself: that runs on the window's own thread and would freeze
+            if window.create_confirmation_dialog("Take Splitter", "An export is running. Quit and cancel it?"):
+                request_quit()
+
+        threading.Thread(target=ask, daemon=True).start()
+        return False
+
+    def minimized():
+        window.ts_minimized = True
+
+    def restored():
+        window.ts_minimized = False
+
+    def watch():  # Quit pressed in the page, or confirmed while exporting
+        QUIT.wait()
+        try:
+            window.destroy()
+        except Exception:  # noqa: already closed
+            pass
+
+    window.events.closing += closing
+    window.events.closed += request_quit
+    window.events.minimized += minimized
+    window.events.restored += restored
+    window.events.maximized += restored
+    WINDOW = window
+    try:
+        webview.start(watch, private_mode=False, storage_path=str(CACHE_ROOT / "webview"))
+    except Exception as e:  # noqa
+        if window.events.shown.is_set():
+            raise
+        print("Could not open the app window:", e)
+        return False
+    finally:
+        WINDOW = None
+    return True
+
+
+def run_control_window(url, open_browser):
+    """The small window used when the app window is not available: shows it is running, reopens the page, quits."""
     import tkinter as tk
     from tkinter import messagebox
 
@@ -1026,14 +1139,14 @@ def fail(message, window):
 
 
 def main(argv=None):
-    global INITIAL, PORT, CACHE_ROOT, OUT_OVERRIDE
+    global INITIAL, PORT, CACHE_ROOT, OUT_OVERRIDE, WINDOW_KIND
     ap = argparse.ArgumentParser(prog="take_splitter")
     ap.add_argument("video", nargs="?")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--clear-cache", action="store_true", help="delete the playable copies (settings are kept)")
     ap.add_argument("--no-browser", action="store_true")
-    ap.add_argument("--window", action=argparse.BooleanOptionalAction, default=FROZEN,
-                    help="show the small control window (on by default in the packaged app)")
+    ap.add_argument("--window", action=argparse.BooleanOptionalAction, default=True,
+                    help="show the app in its own window (needs pywebview; otherwise the browser is used)")
     ap.add_argument("--out", help="folder for exported takes (overrides the setting in the page)")
     ap.add_argument("--data-dir", help="where to keep the cache and settings (default: system cache folder)")
     ap.add_argument("--version", action="version", version=__version__)
@@ -1058,13 +1171,17 @@ def main(argv=None):
     # Only one copy at a time: if it is already running, just show it.
     running = find_running(a.port)
     if running:
-        if video:
-            try:
-                call_app(running, "/api/open", {"path": video})
-            except (OSError, ValueError):
-                pass
+        try:
+            shown = call_app(running, "/api/show", {"path": video}).get("shown")
+        except (OSError, ValueError):  # an older copy
+            shown = False
+            if video:
+                try:
+                    call_app(running, "/api/open", {"path": video})
+                except (OSError, ValueError):
+                    pass
         print("Take Splitter is already running at", url_for(running))
-        if not a.no_browser:
+        if not shown and not a.no_browser:
             webbrowser.open(url_for(running))
         return
 
@@ -1087,14 +1204,20 @@ def main(argv=None):
     def open_browser():
         webbrowser.open(url)
 
-    if not a.no_browser:
-        threading.Timer(0.6, open_browser).start()
     try:
-        if a.window:
-            run_window(url, open_browser)
-        else:
-            while not QUIT.wait(0.5):
-                pass
+        webview = load_webview() if a.window else None
+        WINDOW_KIND = "native"
+        if not (webview and run_native_window(webview, url)):
+            # No app window: use the browser, with the small control window in the packaged app.
+            if not a.no_browser:
+                threading.Timer(0.6, open_browser).start()
+            if a.window and FROZEN:
+                WINDOW_KIND = "control"
+                run_control_window(url, open_browser)
+            else:
+                WINDOW_KIND = "none"
+                while not QUIT.wait(0.5):
+                    pass
     except KeyboardInterrupt:
         pass
     finally:

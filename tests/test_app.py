@@ -1,6 +1,9 @@
 """The app as a whole, over its local web interface."""
+import importlib.util
+import os
 import re
 import subprocess
+import sys
 import time
 import urllib.error
 from pathlib import Path
@@ -113,11 +116,39 @@ def test_quit(app):
     assert app.proc.wait(timeout=20) == 0
 
 
-def test_window_mode_starts_and_quits(app, tmp_path):
-    """The packaged app has a small window: make sure it can open (needs a desktop session)."""
+def test_window_mode_starts_and_quits(app):
+    """The app's own window opens and shows the page, and Quit closes it (needs a desktop session).
+    Without pywebview (running from the source code) the app uses the browser instead."""
     app.post("/api/quit", {})
     app.proc.wait(timeout=20)
     app.proc = subprocess.Popen(app_command() + [a for a in app.args if a != "--no-window"] + ["--window"])
+    native = sys.platform in ("win32", "darwin") and (
+        bool(os.environ.get("TAKESPLITTER_BIN")) or importlib.util.find_spec("webview") is not None)
+    for _ in range(150):
+        try:
+            state = app.get("/api/window")
+            if state["window"] != "native" or state["page_loads"] >= 1:
+                break
+        except OSError:
+            pass
+        assert app.proc.poll() is None, "the app stopped while opening its window"
+        time.sleep(0.2)
+    else:
+        raise AssertionError("the window did not show the page")
+    if native:
+        assert state["window"] == "native"
+    time.sleep(1)
+    assert app.proc.poll() is None, "the app stopped while opening its window"
+    app.post("/api/quit", {})
+    assert app.proc.wait(timeout=20) == 0
+
+
+def test_second_copy_brings_the_window_forward(app, video):
+    """A second copy hands the video over even when the first one shows its own window."""
+    app.post("/api/quit", {})
+    app.proc.wait(timeout=20)
+    window_args = [a for a in app.args if a != "--no-window"] + ["--window"]
+    app.proc = subprocess.Popen(app_command() + window_args)
     for _ in range(150):
         try:
             app.get("/api/ping")
@@ -125,7 +156,9 @@ def test_window_mode_starts_and_quits(app, tmp_path):
         except OSError:
             assert app.proc.poll() is None, "the app stopped while opening its window"
             time.sleep(0.2)
-    time.sleep(1)
-    assert app.proc.poll() is None, "the app stopped while opening its window"
+    second = subprocess.run(app_command() + window_args + [str(video)], timeout=60)
+    assert second.returncode == 0
+    assert app.get("/api/files")["initial"] == str(video.resolve())
+    assert app.proc.poll() is None
     app.post("/api/quit", {})
     assert app.proc.wait(timeout=20) == 0

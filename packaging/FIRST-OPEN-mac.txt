@@ -5,7 +5,7 @@ TAKE SPLITTER - first time on a Mac
 3. Open System Settings > Privacy & Security, scroll down and click "Open Anyway".
 4. Open the app again. You only need to do this once.
 
-A small window appears and the app opens in your web browser. Nothing is uploaded.
+Take Splitter opens in its own window. Nothing is uploaded.
 
 USING IT
 1. Press "Open other file..." (or set your recordings folder with "Folders").

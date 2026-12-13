@@ -4,7 +4,10 @@ TAKE SPLITTER - first time on Windows
 2. Double-click "Take Splitter.exe".
 3. If Windows says "Windows protected your PC": click "More info", then "Run anyway".
 
-A small window appears and the app opens in your web browser. Nothing is uploaded.
+The window uses Microsoft Edge WebView2, which Windows 10 and 11 normally have. If it is
+missing, a small window appears and the app opens in your web browser instead; it works the same.
+
+Take Splitter opens in its own window. Nothing is uploaded.
 
 USING IT
 1. Press "Open other file..." (or set your recordings folder with "Folders").

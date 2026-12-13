@@ -8,4 +8,9 @@ licensed under the GNU GPL (see https://ffmpeg.org/legal.html).
   Windows build: https://github.com/GyanD/codexffmpeg/releases/tag/9.1
   Mac build:     https://ffmpeg.martin-riedl.de/
 
-It also includes Python (PSF License) and Tcl/Tk (Tcl/Tk License), packaged with PyInstaller.
+It also includes, packaged with PyInstaller:
+  Python (PSF License) and Tcl/Tk (Tcl/Tk License)
+  pywebview (BSD 3-Clause License), https://github.com/r0x0r/pywebview, with bottle and proxy_tools (MIT)
+  Windows: pythonnet (MIT License) and the Microsoft Edge WebView2 loader (BSD-style licence, part of pywebview)
+  Mac: PyObjC (MIT License)
+The app window uses the web engine that comes with the system: Microsoft Edge WebView2 on Windows, WebKit on a Mac.

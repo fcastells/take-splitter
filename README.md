@@ -17,6 +17,7 @@ Python and ffmpeg are included.
 | Mac with an Intel processor | `mac-x64.zip` |
 
 The app is not signed yet, so both systems ask you to confirm the first time you open it.
+It opens in its own window, which uses the system's web engine (Edge WebView2 on Windows, WebKit on a Mac).
 
 ## Which videos work
 
@@ -35,6 +36,9 @@ Needs Python 3 and ffmpeg. See [share/README.txt](share/README.txt).
 ```
 python take_splitter.py
 ```
+
+It opens in your browser. To get the app's own window instead, install pywebview once: `python -m pip install pywebview`.
+`--no-window` always uses the browser.
 
 ## Develop
 
