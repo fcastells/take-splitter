@@ -58,7 +58,7 @@ EXPORTS = {}  # export job id -> progress dict
 SETTINGS = {}  # {"video_dir": str, "out_dir": str}, saved in CACHE_ROOT/settings.json
 OUT_OVERRIDE = None  # set by --out
 WINDOW = None  # the app window (pywebview) while it is open
-WINDOW_KIND = "none"  # "native" (own window), "control" (small window + browser) or "none" (browser only)
+WINDOW_KIND = "starting"  # then "native" (own window), "control" (small window + browser) or "none" (browser)
 PAGE_LOADS = 0  # how many times the page was served (lets the tests see that the window shows it)
 VIDEO_TYPES = ("Video files (" + ";".join("*" + e for e in sorted(EXTS)) + ")", "All files (*.*)")
 
