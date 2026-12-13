@@ -1066,6 +1066,17 @@ def bring_forward(window, new_video):
         print("Could not bring the window forward:", e)
 
 
+def exit_now():
+    """End the program at once, even if the window code or one of its threads is still holding on."""
+    time.sleep(0.3)  # let cancelled exports clean up
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except Exception:  # noqa
+            pass
+    os._exit(0)
+
+
 def wake_mac_event_loop():
     """On a Mac the window's event loop only stops when one more event arrives, which may never come: send one."""
     try:
@@ -1117,9 +1128,9 @@ def run_native_window(webview, url):
         if IS_MAC:
             window.events.closed.wait(5)
             wake_mac_event_loop()
-        if not finished.wait(15):  # last resort, so the app never stays running without a window
-            print("The window did not stop; quitting.")
-            os._exit(0)
+        if not finished.wait(5):  # last resort, so the app never stays running without a window
+            print("The window code did not return; quitting.")
+            exit_now()
 
     atexit.register(request_quit)  # Quit in the Mac menu ends the program from inside the window code
     window.events.closing += closing
@@ -1280,6 +1291,8 @@ def main(argv=None):
         time.sleep(0.3)  # let the reply to "Quit" reach the page and cancelled exports clean up
         srv.shutdown()
         srv.server_close()
+        if WINDOW_KIND == "native":
+            exit_now()  # threads left by the window code must not keep the program running
 
 
 if __name__ == "__main__":
