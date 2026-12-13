@@ -1,0 +1,112 @@
+name: Release
+
+# One-click Windows release. Start it from Actions > Release > Run workflow (branch: main), or with
+#   gh workflow run release.yml --ref main -f version=0.4.0
+# It checks that version against __version__ in take_splitter.py (or changes it on main if "bump" is on),
+# tests and builds Windows, then creates the tag vX.Y.Z on that commit and publishes the release with the
+# Windows zip. Mac zips stay manual: Actions > Test and build > Run workflow on the tag, "mac".
+# A tag made with GITHUB_TOKEN starts no other workflow, so the build happens here and nothing runs twice.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, such as 0.4.0"
+        required: true
+        type: string
+      bump:
+        description: "If take_splitter.py has another version, change it to this one on main first"
+        type: boolean
+        default: false
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      sha: ${{ steps.commit.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - name: Check the version, the branch and that the tag is new
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          BUMP: ${{ inputs.bump }}
+          REF: ${{ github.ref }}
+        run: |
+          version="${VERSION#v}"
+          if [ "$REF" != refs/heads/main ]; then
+            echo "::error::Start the release from main (it was started from $REF)."; exit 1
+          fi
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Version must look like 1.2.3 (got '$VERSION')."; exit 1
+          fi
+          tag="v$version"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo "::error::Tag $tag already exists."; exit 1
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::Release $tag already exists."; exit 1
+          fi
+          current=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' take_splitter.py)
+          echo "take_splitter.py has $current, releasing $version"
+          if [ "$current" != "$version" ] && [ "$BUMP" != true ]; then
+            echo "::error::take_splitter.py says $current, not $version. Fix the code, or run again with bump on."; exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Bump the version on main if needed
+        id: commit
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          sed -i "s/^__version__ = \".*\"$/__version__ = \"$VERSION\"/" take_splitter.py
+          if ! git diff --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -am "Version $VERSION"
+            git push origin HEAD:main
+          fi
+          test "$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' take_splitter.py)" = "$VERSION"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    uses: ./.github/workflows/build.yml
+    permissions:
+      contents: write   # build.yml's own release job asks for it, although it is skipped here
+    with:
+      platforms: windows
+      ref: ${{ needs.prepare.outputs.sha }}
+
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: app-*
+          path: packages
+          merge-multiple: true
+      - name: Create the tag and publish the release with the Windows zip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+        run: |
+          ls -l packages
+          gh release create "$TAG" packages/*.zip --repo "$GITHUB_REPOSITORY" --target "$SHA" \
+            --title "Take Splitter $TAG" --generate-notes

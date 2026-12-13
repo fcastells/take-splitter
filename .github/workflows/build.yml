@@ -3,6 +3,7 @@ name: Test and build
 # Pushing a tag vX.Y.Z tests and builds Windows only and makes a draft release with the Windows zip.
 # Mac zips: Actions > Test and build > Run workflow, pick the tag, choose "mac". They are added to that
 # tag's release (draft or published). Branch pushes and pull requests test on Windows and Mac.
+# release.yml also calls this workflow (workflow_call) to test and build a release before publishing it.
 on:
   push:
     branches: ["**"]
@@ -15,6 +16,15 @@ on:
         type: choice
         options: [windows, mac, all]
         default: mac
+  workflow_call:
+    inputs:
+      platforms:
+        type: string
+        default: windows
+      ref:
+        description: "Commit to test and build (empty: the commit that started the run)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -58,6 +68,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
@@ -83,6 +95,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
