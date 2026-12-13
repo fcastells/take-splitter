@@ -28,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs, unquote
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 APP_ID = "TakeSplitter"
 PORT_TRIES = 10  # if the usual port is taken by another program, try the next ones
 HOME = Path.home()
@@ -258,7 +258,41 @@ def fmt_t(sec):
     return f"{sec // 60}m{sec % 60:02d}s"
 
 
-def export_take(video: Path, start, end, prefix, height, tracks=None, job=None):
+MIN_GAIN, MAX_GAIN = -12, 30  # dB, the range of the export volume slider
+TARGET_LUFS = -16  # what "Auto" aims for: a usual loudness for online video
+
+
+def volume_filter(gain):
+    """Change the volume, with a limiter so that boosted peaks do not distort."""
+    return f"volume={gain:.1f}dB,alimiter=limit=0.95:level=false"
+
+
+def suggest_gain(video: Path, start, end, tracks=None):
+    """Measure the part that will be exported and propose a volume change for it."""
+    tracks = [int(t) for t in (tracks or [1])]
+    measure = "ebur128=peak=sample:framelog=verbose"
+    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-ss", f"{start:.3f}", "-t", f"{end - start:.3f}",
+           "-i", str(video)]
+    if len(tracks) == 1:
+        cmd += ["-map", f"0:a:{tracks[0] - 1}", "-af", measure]
+    else:
+        ins = "".join(f"[0:a:{t - 1}]" for t in tracks)
+        cmd += ["-filter_complex", f"{ins}amix=inputs={len(tracks)}:normalize=0:duration=longest,{measure}[m]",
+                "-map", "[m]"]
+    r = run(cmd + ["-f", "null", "-"], capture_output=True, text=True, errors="replace")
+    loud = re.findall(r"\bI:\s+(-?[\d.]+) LUFS", r.stderr)
+    peak = re.findall(r"\bPeak:\s+(-?[\d.]+|-inf) dBFS", r.stderr)
+    if r.returncode != 0 or not loud or not peak:
+        raise RuntimeError("Could not measure the volume: " + r.stderr[-300:])
+    lufs, top = float(loud[-1]), float(peak[-1])
+    if lufs <= -60:  # silence: nothing sensible to suggest
+        return {"gain": 0, "lufs": lufs}
+    # Let the limiter shave at most about 6 dB off the loudest peaks.
+    gain = min(TARGET_LUFS - lufs, 6 - top)
+    return {"gain": int(round(max(MIN_GAIN, min(MAX_GAIN, gain)))), "lufs": lufs}
+
+
+def export_take(video: Path, start, end, prefix, height, tracks=None, gain=0, job=None):
     job = job if job is not None else {}
     od = out_dir()
     od.mkdir(parents=True, exist_ok=True)
@@ -272,13 +306,17 @@ def export_take(video: Path, start, end, prefix, height, tracks=None, job=None):
     tracks = [int(t) for t in (tracks or [1])]
     cmd = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", f"{start:.3f}", "-i", str(video), "-t", f"{end - start:.3f}"]
     vf = f"scale=-2:{int(height)}:flags=lanczos" if height else None
+    gain = max(MIN_GAIN, min(MAX_GAIN, float(gain or 0)))
     if len(tracks) == 1:
         cmd += ["-map", "0:v:0", "-map", f"0:a:{tracks[0] - 1}"]
+        if gain:
+            cmd += ["-af", volume_filter(gain)]
         if vf:
             cmd += ["-vf", vf]
     else:
         ins = "".join(f"[0:a:{t - 1}]" for t in tracks)
-        graph = f"{ins}amix=inputs={len(tracks)}:normalize=0:duration=longest[aout]"
+        boost = "," + volume_filter(gain) if gain else ""
+        graph = f"{ins}amix=inputs={len(tracks)}:normalize=0:duration=longest{boost}[aout]"
         if vf:
             graph = f"[0:v:0]{vf}[vout];" + graph
         cmd += ["-filter_complex", graph, "-map", "[vout]" if vf else "0:v:0", "-map", "[aout]"]
@@ -447,10 +485,12 @@ class Handler(BaseHTTPRequestHandler):
                 env = get_env(v, d, track)
                 tk = d / "takes.json"
                 takes = json.loads(tk.read_text()) if tk.exists() else None
+                gn = d / "gain.json"
+                gain = json.loads(gn.read_text()) if gn.exists() else 0
                 tr = d / "trim.json"
                 trim = json.loads(tr.read_text()) if tr.exists() else None
                 self.send_json({"duration": meta["duration"], "step": meta["step"], "env": env,
-                                "takes": takes, "trim": trim, "name": v.name, "tracks": n, "track": track})
+                                "takes": takes, "trim": trim, "gain": gain, "name": v.name, "tracks": n, "track": track})
             elif u.path == "/api/export_status":
                 job = EXPORTS.get(q["job"][0])
                 if job is None:
@@ -547,17 +587,19 @@ class Handler(BaseHTTPRequestHandler):
                 INITIAL = str(v.resolve())
                 return self.send_json({"ok": True})
             if u.path == "/api/takes":
-                for key in ("takes", "trim"):
+                for key in ("takes", "trim", "gain"):
                     if key in body:
                         (cache_dir(v) / f"{key}.json").write_text(json.dumps(body[key]))
                 self.send_json({"ok": True})
+            elif u.path == "/api/loudness":
+                self.send_json(suggest_gain(v, float(body["start"]), float(body["end"]), body.get("tracks")))
             elif u.path == "/api/export":
                 s, e = float(body["start"]), float(body["end"])
                 if e - s < 0.5:
                     raise ValueError("Take is too short")
                 jid = uuid.uuid4().hex
                 EXPORTS[jid] = {"status": "working", "pct": 0}
-                args = (s, e, body.get("prefix", ""), body.get("height"), body.get("tracks"))
+                args = (s, e, body.get("prefix", ""), body.get("height"), body.get("tracks"), body.get("gain"))
                 threading.Thread(target=run_export, args=(EXPORTS[jid], v, args), daemon=True).start()
                 self.send_json({"job": jid})
             else:
@@ -614,6 +656,13 @@ max-height:88vh;overflow:auto;line-height:1.5}.card h3{margin:0 0 8px}.card h4{m
 <li><b>Too many takes?</b> <b>Delete</b> the ones you don't want, or <b>Merge</b> takes into one (Shift+click in the list selects several). Dragging an edge onto the next take also joins them. <b>Undo</b> (<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Z</kbd>) puts things back.</li>
 <li><b>Export the one you want.</b> Select it, type a name (e.g. "Lesson 12 Exercise 3"), choose a size if you need a smaller file, and press <b>Export</b> (<kbd>E</kbd>); a progress bar shows how far it is. You get an MP4 (H.264 + AAC), ready to upload, in your export folder. <b>Show in folder</b> opens it.</li>
 </ol>
+<h4>Which videos work</h4>
+<ul><li>MP4, MKV, MOV, M4V, WEBM or AVI files that have <b>both picture and sound</b>, from OBS, a phone, a camera or a screen recorder.</li>
+<li>MP4 or MKV with H.264 video and AAC audio open fastest. Other formats (such as HEVC from recent iPhones) work too, but the first opening takes a few minutes while a playable copy is made.</li>
+<li>Take detection needs short <b>pauses</b> between takes. If the sound never stops (a long backing track), record your instrument on its own track, or mark the takes by hand.</li>
+<li>Keep some free disk space: the playable copy is about as big as the video, and is deleted after 14 days unused.</li></ul>
+<h4>Recording too quiet?</h4>
+<div>Press <b>Auto</b> next to <b>Volume</b> to set a normal loudness for the selected take, or move the slider. You hear the change while playing, and the export includes it. Your original video is never changed.</div>
 <h4>Exporting the whole video</h4>
 <div>Press <b>Whole video (trim ends)</b>, then drag the two blue bars to where the video should start and end (or use <kbd>[</kbd> / <kbd>]</kbd>). Check with <b>Play start</b> and <b>Play end</b>, then export. Your takes are kept.</div>
 <h4>Recordings with several audio tracks (OBS and similar)</h4>
@@ -653,6 +702,9 @@ drop <input id="pDrop" type="number" value="15" style="width:50px"> dB, min take
 <select id="height"><option value="">Original size</option><option value="1080">1080p</option><option value="720">720p</option></select></div>
 <div class="bar small takes-only">Detect takes from audio track <select id="detTrack"></select></div>
 <div class="bar small">Audio in exported file: <span id="expTracks"></span></div>
+<div class="bar small">Volume <input type="range" id="gain" min="-12" max="30" step="1" value="0" style="flex:1">
+<span id="gainVal" style="width:48px;text-align:right">0 dB</span>
+<button id="gainAuto" title="Measure the selected take and set a normal loudness">Auto</button></div>
 <div id="list"></div>
 <div class="bar takes-only"><button id="mergeBtn" title="Join the selected take with the next one (or all selected takes)">Merge (M)</button><button id="delBtn">Delete (Del)</button></div>
 <div class="bar"><button id="undoBtn">Undo</button></div>
@@ -696,7 +748,7 @@ async function openVideo(){path=$('files').value;if(!path)return;$('status').tex
   msg(st.msg);if(st.status==='ready')break;await new Promise(r=>setTimeout(r,800))}
  msg('Measuring loudness of the audio track (first time only, can take up to a minute)...');
  const s=await api('/api/state?path='+encodeURIComponent(path)+(localStorage.ts_track?'&track='+localStorage.ts_track:''));dur=s.duration;env=s.env;step=s.step;ntracks=s.tracks;track=s.track;buildTracks();
- takes=s.takes||[];trim=s.trim;mode='takes';hist=[];lastFile=null;applyMode();v0=0;v1=dur;sel=anchor=-1;v.src='/media?path='+encodeURIComponent(path);
+ takes=s.takes||[];trim=s.trim;setGain(s.gain||0);mode='takes';hist=[];lastFile=null;applyMode();v0=0;v1=dur;sel=anchor=-1;v.src='/media?path='+encodeURIComponent(path);
  if(!s.takes){detect(true);hist=[]}else{select(takes.length?0:-1);render();msg(takes.length+' takes loaded (saved earlier).')}}
 function buildTracks(){const d=$('detTrack');d.innerHTML='';const e=$('expTracks');e.innerHTML='';
  for(let i=1;i<=ntracks;i++){d.appendChild(new Option('Track '+i,i));
@@ -802,12 +854,29 @@ function cur(){return takes.findIndex(t=>v.currentTime>=t.s-.05&&v.currentTime<=
 function go(d){if(!takes.length)return;let i;if(d>0){i=takes.findIndex(t=>t.s>v.currentTime+.2);if(i<0)i=takes.length-1}
  else{const c=cur();i=c>=0&&v.currentTime-takes[c].s>1.5?c:Math.max(0,(c>=0?c:takes.findIndex(t=>t.s>v.currentTime))-1);if(i<0)i=takes.length-1}
  select(i);v.play()}
+// Volume: heard while playing (Web Audio) and applied to the exported file.
+let audio=null,boost=null;
+function preview(){const g=+$('gain').value;
+ if(!audio){if(!g||v.paused)return;audio=new AudioContext();const lim=audio.createDynamicsCompressor();
+  lim.threshold.value=-1;lim.knee.value=0;lim.ratio.value=20;lim.attack.value=.003;boost=audio.createGain();
+  audio.createMediaElementSource(v).connect(boost).connect(lim).connect(audio.destination)}
+ audio.resume();boost.gain.value=10**(g/20)}
+function setGain(g){$('gain').value=g;const n=+$('gain').value;$('gainVal').textContent=(n>0?'+':'')+n+' dB';preview()}
+function keepGain(){if(path)api('/api/takes',{path,gain:+$('gain').value}).catch(()=>{})}
+$('gain').oninput=()=>setGain($('gain').value);$('gain').onchange=()=>{keepGain();$('gain').blur()};
+v.addEventListener('play',preview);
+const tracksOn=()=>[...document.querySelectorAll('.et:checked')].map(x=>+x.value);
+$('gainAuto').onclick=async()=>{if(sel<0||!takes[sel])return msg('Select a take first.');const t=takes[sel];
+ msg('Measuring the volume...');$('gainAuto').disabled=true;
+ try{const r=await api('/api/loudness',{path,start:t.s,end:t.e,tracks:tracksOn()});setGain(r.gain);keepGain();
+  msg(r.gain?`Volume set to ${r.gain>0?'+':''}${r.gain} dB. Play to check it.`:'The volume is already fine (or this part is silent).')}
+ catch(e){msg('Error: '+e.message)}$('gainAuto').disabled=false};
 async function exportSel(){if(exporting)return;if(sel<0)return msg('Select a take first.');
  const t=takes[sel],what=mode==='whole'?'trimmed video':'take '+(sel+1);
  exporting=true;job=null;$('exportBtn').disabled=true;v.pause();
  $('expTitle').textContent='Exporting…';$('expText').textContent=`Creating the ${what} (${fmt(t.e-t.s)} long). Long videos take a while.`;
  $('fill').style.width='0';$('expCancel').hidden=false;$('expShow').hidden=$('expClose').hidden=true;$('expPanel').hidden=false;msg('Exporting…');
- try{job=(await api('/api/export',{path,start:t.s,end:t.e,prefix:$('prefix').value,height:$('height').value||null,tracks:[...document.querySelectorAll('.et:checked')].map(x=>+x.value)})).job;
+ try{job=(await api('/api/export',{path,start:t.s,end:t.e,prefix:$('prefix').value,height:$('height').value||null,tracks:tracksOn(),gain:+$('gain').value})).job;
   while(true){await new Promise(r=>setTimeout(r,500));const s=await api('/api/export_status?job='+job);
    $('fill').style.width=s.pct+'%';$('expTitle').textContent=`Exporting… ${s.pct}%`;
    if(s.status==='working')continue;

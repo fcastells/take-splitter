@@ -5,3 +5,12 @@ TAKE SPLITTER - first time on Windows
 3. If Windows says "Windows protected your PC": click "More info", then "Run anyway".
 
 A small window appears and the app opens in your web browser. Nothing is uploaded.
+
+USING IT
+1. Press "Open other file..." (or set your recordings folder with "Folders").
+2. Your takes appear as green blocks. Click one, then press "Export".
+"? Help" at the top right explains the rest.
+
+WHICH VIDEOS WORK
+MP4, MKV, MOV, M4V, WEBM or AVI, with both picture and sound.
+Leave a few seconds of quiet between takes so they can be told apart.

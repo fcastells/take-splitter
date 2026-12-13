@@ -51,6 +51,14 @@ def test_export_shows_progress_and_finishes(page, app):
     assert (app.out / "Lesson 1.mp4").is_file()
 
 
+def test_volume_auto_and_slider(page):
+    page.locator("#list .row").nth(1).click()
+    page.click("#gainAuto")
+    expect(page.locator("#gainVal")).to_contain_text("-", timeout=30000)
+    page.locator("#gain").fill("9")
+    expect(page.locator("#gainVal")).to_have_text("+9 dB")
+
+
 def test_quit_button(page, app):
     page.click("#quitBtn")
     expect(page.locator("body")).to_contain_text("is closed")

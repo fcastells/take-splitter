@@ -18,6 +18,16 @@ Python and ffmpeg are included.
 
 The app is not signed yet, so both systems ask you to confirm the first time you open it.
 
+## Which videos work
+
+- MP4, MKV, MOV, M4V, WEBM or AVI, with both picture and sound (OBS, phone, camera, screen recorder).
+- H.264 video with AAC audio opens fastest; other formats are converted on first opening, which takes a few minutes.
+- Takes are found from the pauses between them. With a continuous backing track, record your instrument on a
+  separate audio track, or mark takes by hand.
+- A quiet recording can be turned up on export (**Volume**, or **Auto**).
+
+The exported file is an MP4 (H.264 + AAC).
+
 ## Run from the source code
 
 Needs Python 3 and ffmpeg. See [share/README.txt](share/README.txt).

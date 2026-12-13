@@ -1,4 +1,5 @@
 """The app as a whole, over its local web interface."""
+import re
 import subprocess
 import time
 import urllib.error
@@ -59,6 +60,30 @@ def test_open_and_export(app, video):
     second = export(app, video, height="720")
     assert Path(second["file"]).name == "practice session (2).mp4"
     assert not list(app.out.glob("*.part.mp4"))
+
+
+def volume(path):
+    """(mean, peak) volume of a file in dB."""
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(path), "-vn", "-af", "volumedetect", "-f", "null", "-"],
+                       capture_output=True, text=True, check=True)
+    return tuple(float(re.search(k + r"_volume: (-?[\d.]+) dB", r.stderr)[1]) for k in ("mean", "max"))
+
+
+def test_export_volume(app, video):
+    open_video(app, video)
+    plain = volume(export(app, video, gain=0)["file"])
+    quieter = volume(export(app, video, gain=-12)["file"])
+    assert quieter[0] == pytest.approx(plain[0] - 12, abs=1)
+    louder = volume(export(app, video, gain=30)["file"])
+    assert louder[0] > plain[0] and louder[1] <= 0.5  # the limiter keeps peaks from clipping
+
+
+def test_suggested_volume(app, video):
+    open_video(app, video)
+    tone = app.post("/api/loudness", {"path": str(video), "start": 8, "end": 13})
+    assert -12 <= tone["gain"] < 0  # the test tone is loud, so "Auto" turns it down
+    silence = app.post("/api/loudness", {"path": str(video), "start": 5.5, "end": 7.5})
+    assert silence["gain"] == 0
 
 
 def test_takes_and_trim_are_remembered(app, video):
