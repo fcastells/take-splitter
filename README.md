@@ -57,7 +57,9 @@ python packaging/build.py
 ```
 
 To release: set `__version__` in `take_splitter.py`, then push a tag such as `v0.2.0`.
-The pipeline tests, builds all three zips and creates a draft release to publish by hand.
+The pipeline tests and builds on Windows only and creates a draft release with the Windows zip, to publish by hand.
+To add the Mac zips to a release (draft or published): on GitHub, Actions > Test and build > Run workflow,
+choose the tag under "Use workflow from", keep "mac", and run. Both Mac zips are added to that release.
 
 ## Licence
 

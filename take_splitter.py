@@ -18,6 +18,7 @@ import math
 import os
 import re
 import shutil
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -984,6 +985,12 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     # On Windows "reuse address" lets two programs share one port, so it must be off there.
     allow_reuse_address = not IS_WIN
+
+    def server_bind(self):
+        # HTTPServer.server_bind looks up the host's full name (socket.getfqdn), which can take
+        # about 35 s on a Mac. The app only ever listens on 127.0.0.1, so skip it.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 def url_for(port):

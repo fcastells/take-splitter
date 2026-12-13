@@ -112,3 +112,13 @@ def test_export_stops_before_encoding_when_the_folder_refuses_files(tmp_path, vi
     monkeypatch.setattr(ts.subprocess, "Popen", no_ffmpeg)
     with pytest.raises(RuntimeError, match="Could not save the take in .*Takes"):
         ts.export_take(video, 0, 2, "take", None)
+
+
+def test_server_starts_without_a_name_lookup(monkeypatch):
+    # socket.getfqdn can take ~35 s on macOS; starting the server must not call it.
+    def slow(*a):
+        raise AssertionError("getfqdn was called")
+
+    monkeypatch.setattr(socket, "getfqdn", slow)
+    srv = ts.start_server(free_port())
+    srv.server_close()
