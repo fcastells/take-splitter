@@ -62,3 +62,23 @@ def test_export_explains_when_the_folder_refuses_the_file(tmp_path, video, monke
         ts.export_take(video, 0, 2, "take", None)
     assert not list(out.iterdir())
     assert not list((tmp_path / "data").rglob("*.part.mp4"))
+
+
+def test_export_stops_before_encoding_when_the_folder_refuses_files(tmp_path, video, monkeypatch):
+    out = tmp_path / "Takes"
+    monkeypatch.setattr(ts, "OUT_OVERRIDE", out)
+    monkeypatch.setattr(ts, "CACHE_ROOT", tmp_path / "data")
+    real_touch = Path.touch
+
+    def refuse(self, *a, **kw):
+        if self.parent == out:
+            raise PermissionError(13, "Access is denied")
+        return real_touch(self, *a, **kw)
+
+    def no_ffmpeg(*a, **kw):
+        raise AssertionError("ffmpeg should not run")
+
+    monkeypatch.setattr(Path, "touch", refuse)
+    monkeypatch.setattr(ts.subprocess, "Popen", no_ffmpeg)
+    with pytest.raises(RuntimeError, match="Could not save the take in .*Takes"):
+        ts.export_take(video, 0, 2, "take", None)

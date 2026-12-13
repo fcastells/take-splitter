@@ -297,6 +297,9 @@ def export_take(video: Path, start, end, prefix, height, tracks=None, gain=0, jo
     od = out_dir()
     try:
         od.mkdir(parents=True, exist_ok=True)
+        probe = od / f".takesplitter-{uuid.uuid4().hex}.tmp"  # find out now, not after a long encode
+        probe.touch(exist_ok=False)
+        probe.unlink()
     except OSError as e:
         raise RuntimeError(cannot_save_message(od, e)) from e
     base = safe_name(prefix) if prefix else safe_name(video.stem)
@@ -362,9 +365,10 @@ def export_take(video: Path, start, end, prefix, height, tracks=None, gain=0, jo
 def cannot_save_message(folder: Path, err: OSError) -> str:
     msg = f"Could not save the take in {folder} ({err.strerror or err})."
     if IS_WIN:
-        msg += (" Windows may be blocking it: open Windows Security > Virus & threat protection > "
-                "Ransomware protection > Controlled folder access, and allow Take Splitter."
-                " Or choose another export folder in Settings.")
+        msg += (" Windows' ransomware protection may be blocking it. In Windows Security, open"
+                " Virus & threat protection > Manage ransomware protection > Allow an app through"
+                f" Controlled folder access, and add {Path(sys.executable).name}."
+                " Or choose an export folder outside Videos and Documents in Settings.")
     else:
         msg += " Check that you can write there, or choose another export folder in Settings."
     return msg
