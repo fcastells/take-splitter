@@ -1,21 +1,59 @@
 name: Test and build
 
+# Pushing a tag vX.Y.Z tests and builds Windows only and makes a draft release with the Windows zip.
+# Mac zips: Actions > Test and build > Run workflow, pick the tag, choose "mac". They are added to that
+# tag's release (draft or published). Branch pushes and pull requests test on Windows and Mac.
 on:
   push:
     branches: ["**"]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      platforms:
+        description: "What to test and build"
+        type: choice
+        options: [windows, mac, all]
+        default: mac
 
 permissions:
   contents: read
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      test: ${{ steps.pick.outputs.test }}
+      build: ${{ steps.pick.outputs.build }}
+    steps:
+      - id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          win='"windows-latest"'; mac='"macos-latest"'; intel='"macos-15-intel"'
+          if [ "$EVENT" = workflow_dispatch ]; then
+            case "$PLATFORMS" in
+              windows) test="[$win]";            build="[$win]" ;;
+              mac)     test="[$mac]";            build="[$mac,$intel]" ;;
+              *)       test="[$win,$mac]";       build="[$win,$mac,$intel]" ;;
+            esac
+          elif [[ "$REF" == refs/tags/v* ]]; then
+            test="[$win]"; build="[$win]"           # fast Windows-only release
+          else
+            test="[$win,$mac]"; build="[$win]"      # branches and pull requests
+          fi
+          echo "test=$test" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "Testing on $test, building on $build"
+
   test:
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: ${{ fromJSON(needs.plan.outputs.test) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -36,11 +74,11 @@ jobs:
         run: python -m pytest -v tests/test_ui.py
 
   build:
-    needs: test
+    needs: [plan, test]
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, macos-15-intel]
+        os: ${{ fromJSON(needs.plan.outputs.build) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -83,7 +121,12 @@ jobs:
         with:
           path: packages
           merge-multiple: true
-      - name: Create a draft release (publish it by hand after trying it)
+      - name: Create a draft release, or add these zips to the tag's existing release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" packages/*.zip --draft --generate-notes --title "Take Splitter $GITHUB_REF_NAME"
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" packages/*.zip --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" packages/*.zip --draft --generate-notes --title "Take Splitter $GITHUB_REF_NAME"
+          fi
