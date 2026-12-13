@@ -89,6 +89,14 @@ jobs:
       - run: python -m pip install -r requirements-dev.txt
       - run: python packaging/fetch_ffmpeg.py
       - run: python packaging/build.py
+      - name: Mark the app's files as downloaded, as unzipping a downloaded zip in Explorer does
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-ChildItem "dist/Take Splitter" -Recurse -File | ForEach-Object {
+            Set-Content -LiteralPath $_.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+          }
+          Get-Item "dist/Take Splitter/_internal/pythonnet/runtime/Python.Runtime.dll" -Stream Zone.Identifier
       - shell: bash
         run: echo "$GITHUB_WORKSPACE/vendor" >> "$GITHUB_PATH"   # $PWD is not a Windows path in Git Bash
       - run: python -m playwright install chromium
