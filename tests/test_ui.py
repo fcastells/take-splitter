@@ -63,3 +63,40 @@ def test_quit_button(page, app):
     page.click("#quitBtn")
     expect(page.locator("body")).to_contain_text("is closed")
     assert app.proc.wait(timeout=20) == 0
+
+
+def test_timeline_scrollbar_reaches_the_end(page):
+    page.click("#zin")
+    page.click("#zin")
+    page.click("#zin")
+    view = "() => [v0, v1, dur]"
+    v0, v1, dur = page.evaluate(view)
+    assert v1 - v0 < dur
+    sb = page.locator("#sb").bounding_box()
+    page.mouse.click(sb["x"] + sb["width"] - 2, sb["y"] + sb["height"] / 2)  # beside the thumb: jump to the end
+    v0, v1, dur = page.evaluate(view)
+    assert abs(v1 - dur) < 0.01
+    th = page.locator("#thumb").bounding_box()  # drag the thumb back to the start
+    page.mouse.move(th["x"] + th["width"] / 2, th["y"] + th["height"] / 2)
+    page.mouse.down()
+    page.mouse.move(sb["x"] - 50, th["y"] + th["height"] / 2, steps=5)
+    page.mouse.up()
+    assert page.evaluate(view)[0] == 0
+    tl = page.locator("#tl").bounding_box()  # Shift+wheel scrolls without zooming
+    page.mouse.move(tl["x"] + tl["width"] / 2, tl["y"] + tl["height"] / 2)
+    page.keyboard.down("Shift")
+    page.mouse.wheel(0, 300)
+    page.keyboard.up("Shift")
+    v0b, v1b, _ = page.evaluate(view)
+    assert v0b > 0 and abs((v1b - v0b) - (v1 - v0)) < 0.01
+
+
+def test_file_list_picks_up_new_recordings(page, video):
+    import shutil
+    expect(page.locator("#files option")).to_have_count(1)
+    shutil.copy(video, video.parent / "new recording.mp4")
+    try:
+        expect(page.locator("#files option")).to_have_count(2, timeout=15000)
+        assert page.input_value("#files") == str(video)  # the open recording stays selected
+    finally:
+        (video.parent / "new recording.mp4").unlink()
