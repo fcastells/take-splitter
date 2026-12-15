@@ -31,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs, unquote
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 APP_ID = "TakeSplitter"
 PORT_TRIES = 10  # if the usual port is taken by another program, try the next ones
 HOME = Path.home()
@@ -698,6 +698,9 @@ max-height:88vh;overflow:auto;line-height:1.5}.card h3{margin:0 0 8px}.card h4{m
 .row.range{background:#243556}.row .x{border:0;background:none;color:#8b93a7;padding:0 4px}.row .x:hover{color:#ff7b7b}
 #bar{height:14px;background:#0f1115;border-radius:7px;overflow:hidden;margin:10px 0}#fill{height:100%;width:0;background:#2d6cdf;transition:width .3s}
 #whole{padding:10px 12px;line-height:1.6}
+#sb{position:relative;height:12px;background:#0f1115;border-radius:6px;margin-top:-4px;cursor:pointer}#sb.full{opacity:.35;cursor:default}
+#thumb{position:absolute;top:2px;bottom:2px;min-width:24px;background:#4a5163;border-radius:4px;cursor:grab}#thumb:hover,#thumb.drag{background:#6b7489}
+#outBox{border:1px solid #2a2d35;border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:8px}
 </style></head><body>
 <header><b>Take Splitter</b><select id="files" style="max-width:480px"></select><button id="openBtn" class="primary">Open</button>
 <button id="pickFile" title="Open a video that is not in the list">Open other file…</button>
@@ -731,7 +734,7 @@ max-height:88vh;overflow:auto;line-height:1.5}.card h3{margin:0 0 8px}.card h4{m
 <ul><li>If a backing track plays all the time, pauses in your playing are hidden in the full mix. Record your instrument on its own track too, and choose that track under <i>Detect takes from audio track</i>. The page remembers your choice.</li>
 <li><i>Audio in exported file</i>: tick the tracks you want to hear in the export (normally 1, the full mix). Several ticked tracks are mixed together.</li></ul>
 <h4>Keys</h4>
-<div class="small"><kbd>Space</kbd> play/pause · <kbd>N</kbd>/<kbd>P</kbd> next/previous take · <kbd>R</kbd> replay take · <kbd>←</kbd><kbd>→</kbd> 2 s (Shift: 0.2 s) · <kbd>[</kbd> <kbd>]</kbd> start/end here · <kbd>S</kbd> split · <kbd>A</kbd> add · <kbd>M</kbd> merge · <kbd>Del</kbd> delete · <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Z</kbd> undo · <kbd>E</kbd> export. Mouse wheel on the timeline zooms; drag the empty area to pan.</div>
+<div class="small"><kbd>Space</kbd> play/pause · <kbd>N</kbd>/<kbd>P</kbd> next/previous take · <kbd>R</kbd> replay take · <kbd>←</kbd><kbd>→</kbd> 2 s (Shift: 0.2 s) · <kbd>[</kbd> <kbd>]</kbd> start/end here · <kbd>S</kbd> split · <kbd>A</kbd> add · <kbd>M</kbd> merge · <kbd>Del</kbd> delete · <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Z</kbd> undo · <kbd>E</kbd> export. Mouse wheel on the timeline zooms; drag the empty area, use the bar under it or Shift+wheel to scroll.</div>
 <h4>Closing</h4>
 <div>Press <b>Quit</b> at the top right when you are done. Closing only the browser tab leaves Take Splitter running.</div>
 <div style="margin-top:14px;text-align:right"><button id="helpClose" class="primary">Got it</button></div>
@@ -749,28 +752,31 @@ max-height:88vh;overflow:auto;line-height:1.5}.card h3{margin:0 0 8px}.card h4{m
 <div id="main"><div id="left">
 <video id="v" controls preload="auto"></video>
 <canvas id="tl" width="1200" height="110"></canvas>
+<div id="sb" title="Drag to scroll the timeline when zoomed in"><div id="thumb"></div></div>
 <div class="bar small"><button id="zin">Zoom +</button><button id="zout">Zoom -</button><button id="zfit">Fit</button>
 <span id="clock"></span><label><input type="checkbox" id="stopEnd" checked> stop at end of take</label></div>
 <div class="small">Keys: <kbd>Space</kbd> play/pause &nbsp; <kbd>N</kbd>/<kbd>P</kbd> next/prev take &nbsp; <kbd>R</kbd> replay take &nbsp;
 <kbd>←</kbd><kbd>→</kbd> 2 s (Shift: 0.2 s) &nbsp; <kbd>[</kbd> set take start here &nbsp; <kbd>]</kbd> set take end here &nbsp;
 <kbd>S</kbd> split here &nbsp; <kbd>A</kbd> add take from here &nbsp; <kbd>M</kbd> merge &nbsp; <kbd>Del</kbd> delete take &nbsp; <kbd>E</kbd> export selected.
-Drag a take edge on the timeline to adjust it; wheel = zoom; drag empty area = pan.</div>
+Drag a take edge on the timeline to adjust it; wheel = zoom; drag empty area, Shift+wheel or the bar below = scroll.</div>
 </div><div id="right">
 <div class="bar"><button id="mTakes" class="on">Takes</button><button id="mWhole" title="Export the whole video, cutting a bit off the start and end">Whole video (trim ends)</button></div>
 <div class="bar takes-only">Find takes: pause &gt; <input id="pGap" type="number" step="0.1" value="1.0" style="width:56px"> s,
 drop <input id="pDrop" type="number" value="15" style="width:50px"> dB, min take <input id="pMin" type="number" step="0.5" value="3" style="width:50px"> s
 <button id="detect">Detect</button></div>
-<div class="bar">Name <input id="prefix" placeholder="e.g. Lesson 12 Exercise 3" style="flex:1">
-<select id="height"><option value="">Original size</option><option value="1080">1080p</option><option value="720">720p</option></select></div>
 <div class="bar small takes-only">Detect takes from audio track <select id="detTrack"></select></div>
+<div id="list"></div>
+<div class="bar takes-only"><button id="mergeBtn" title="Join the selected take with the next one (or all selected takes)">Merge (M)</button><button id="delBtn">Delete (Del)</button></div>
+<div class="bar"><button id="undoBtn">Undo</button></div>
+<div id="outBox"><div class="small"><b>Exported file</b></div>
+<div class="bar">Name <input id="prefix" placeholder="e.g. Lesson 12 Exercise 3" style="flex:1;min-width:0">
+<select id="height"><option value="">Original size</option><option value="1080">1080p</option><option value="720">720p</option></select></div>
 <div class="bar small">Audio in exported file: <span id="expTracks"></span></div>
 <div class="bar small">Volume <input type="range" id="gain" min="-12" max="30" step="1" value="0" style="flex:1">
 <span id="gainVal" style="width:48px;text-align:right">0 dB</span>
 <button id="gainAuto" title="Measure the selected take and set a normal loudness">Auto</button></div>
-<div id="list"></div>
-<div class="bar takes-only"><button id="mergeBtn" title="Join the selected take with the next one (or all selected takes)">Merge (M)</button><button id="delBtn">Delete (Del)</button></div>
-<div class="bar"><button id="undoBtn">Undo</button></div>
 <div class="bar"><button id="exportBtn" class="primary">Export selected take (E)</button><button id="reveal">Show in folder</button></div>
+</div>
 <div id="msg" class="small">Choose a recording and press Open. New here? Press "? Help" at the top right.</div>
 </div></div>
 <script>
@@ -782,9 +788,13 @@ const msg=t=>$('msg').textContent=t;
 async function api(p,body){const r=await fetch(p,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:undefined);
  const j=await r.json();if(j.error)throw new Error(j.error);return j}
 let outDir='',vidDir='';
-async function loadFiles(useInitial){const j=await api('/api/files');const s=$('files');s.innerHTML='';outDir=j.out_dir;vidDir=j.video_dir;
+let filesKey='';
+async function loadFiles(useInitial,keep){const j=await api('/api/files');const s=$('files');outDir=j.out_dir;vidDir=j.video_dir;
+ const key=JSON.stringify(j.files.map(f=>[f.path,f.mb]));if(keep&&key===filesKey)return j;filesKey=key;
+ const was=s.value,extra=[...s.options].filter(o=>!j.files.some(f=>f.path===o.value)&&o.value===path);s.innerHTML='';
  j.files.forEach(f=>{const o=document.createElement('option');o.value=f.path;
   o.textContent=`${f.name}  (${f.mb} MB, ${new Date(f.mtime*1000).toISOString().slice(0,10)})`;s.appendChild(o)});
+ if(keep){extra.forEach(o=>s.prepend(o));if([...s.options].some(o=>o.value===was))s.value=was}
  if(useInitial&&j.initial){let o=[...s.options].find(o=>o.value===j.initial);if(!o){o=new Option(j.initial,j.initial);s.prepend(o)}s.value=j.initial;open_()}
  return j}
 async function init(){const j=await loadFiles(true);
@@ -886,7 +896,7 @@ function render(){const W=cv.width=cv.clientWidth*devicePixelRatio,H=cv.height=c
  if(w&&takes[0]){const l=X(takes[0].s),r=X(takes[0].e),g=9*D;ctx.fillStyle='rgba(0,0,0,.6)';ctx.fillRect(0,0,l,H);ctx.fillRect(r,0,W-r,H);
   ctx.fillStyle='#6aa3ff';ctx.fillRect(l,0,g,H);ctx.fillRect(r-g,0,g,H);ctx.fillStyle='#0f1115';ctx.fillRect(l+g/2-1,H*.35,2,H*.3);ctx.fillRect(r-g/2-1,H*.35,2,H*.3)}
  const px=X(v.currentTime);ctx.fillStyle='#ff5252';ctx.fillRect(px-1,0,2,H);
- $('clock').textContent=fmt(v.currentTime)+' / '+fmt(dur)+(sel>=0&&!w?'   take '+(sel+1)+' of '+takes.length:'')}
+ scrollbar();$('clock').textContent=fmt(v.currentTime)+' / '+fmt(dur)+(sel>=0&&!w?'   take '+(sel+1)+' of '+takes.length:'')}
 function ensureVisible(t){if(t<v0||t>v1){const w=v1-v0;v0=Math.max(0,t-w*.1);v1=Math.min(dur,v0+w);v0=v1-w;if(v0<0)v0=0}}
 function zoom(f,c){const w=(v1-v0)*f;if(w>=dur){v0=0;v1=dur;return render()}c=c??(v0+v1)/2;const r=(c-v0)/(v1-v0);
  v0=Math.max(0,c-w*r);v1=Math.min(dur,v0+w);v0=v1-w;render()}
@@ -910,7 +920,19 @@ window.onmouseup=e=>{if(!drag)return;const d=drag;drag=null;const r=cv.getBoundi
  if(d.type==='edge'){const at=takes[d.i][d.k];if(d.moved)changed();else hist.pop();seek(at)}
  else if(!d.moved){seek(T(x));const i=takes.findIndex(t=>T(x)>=t.s&&T(x)<=t.e);if(mode==='takes'&&i>=0)select(i,e.shiftKey)}
  cv.style.cursor=edgeAt(x)?'ew-resize':'crosshair'};
-cv.onwheel=e=>{e.preventDefault();zoom(e.deltaY>0?1.25:.8,T(e.offsetX*devicePixelRatio))};
+function pan(n0){const w=v1-v0;v0=Math.max(0,Math.min(dur-w,n0));v1=v0+w;render()}
+// Shift+wheel or a sideways swipe scrolls; the plain wheel zooms.
+cv.onwheel=e=>{e.preventDefault();const dx=e.shiftKey?e.deltaX||e.deltaY:e.deltaX;
+ if(Math.abs(dx)>Math.abs(e.deltaY)||e.shiftKey)return pan(v0+dx/cv.clientWidth*(v1-v0));zoom(e.deltaY>0?1.25:.8,T(e.offsetX*devicePixelRatio))};
+// Scrollbar under the timeline: drag the thumb, or click beside it to jump there.
+function thumbW(){const W=$('sb').clientWidth;return dur?Math.min(W,Math.max(24,W*(v1-v0)/dur)):W}
+function scrollbar(){const sb=$('sb'),th=$('thumb'),w=v1-v0,full=!dur||w>=dur-1e-6,tw=thumbW();sb.classList.toggle('full',full);
+ th.style.width=tw+'px';th.style.left=(full?0:(sb.clientWidth-tw)*v0/(dur-w))+'px'}
+let sbDrag=null;
+$('thumb').onmousedown=e=>{e.preventDefault();e.stopPropagation();if(!dur)return;sbDrag={x0:e.clientX,v0};$('thumb').classList.add('drag')};
+$('sb').onmousedown=e=>{if(!dur||e.target!==$('sb'))return;const r=$('sb').getBoundingClientRect();pan((e.clientX-r.left)/r.width*dur-(v1-v0)/2)};
+window.addEventListener('mousemove',e=>{if(sbDrag)pan(sbDrag.v0+(e.clientX-sbDrag.x0)/Math.max(1,$('sb').clientWidth-thumbW())*(dur-(v1-v0)))});
+window.addEventListener('mouseup',()=>{if(sbDrag){sbDrag=null;$('thumb').classList.remove('drag')}});
 $('zin').onclick=()=>zoom(.5,v.currentTime);$('zout').onclick=()=>zoom(2,v.currentTime);$('zfit').onclick=()=>{v0=0;v1=dur;render()};
 function cur(){return takes.findIndex(t=>v.currentTime>=t.s-.05&&v.currentTime<=t.e)}
 function go(d){if(!takes.length)return;let i;if(d>0){i=takes.findIndex(t=>t.s>v.currentTime+.2);if(i<0)i=takes.length-1}
@@ -977,6 +999,11 @@ document.onkeydown=e=>{if(['INPUT','SELECT'].includes(e.target.tagName)&&e.key!=
 // stop only when playback crosses the end, so you can press play again to hear what comes after
 v.addEventListener('timeupdate',()=>{const now=v.currentTime,t=takes[sel];if($('stopEnd').checked&&!v.paused&&t&&prevT<t.e&&now>=t.e)v.pause();prevT=now});
 (function tick(){if(path&&cv.isConnected)render();requestAnimationFrame(tick)})();
+// New recordings saved while the app is open: look again now and then, and when the window comes back to the front.
+// Not while the list is open or focused (rebuilding it would close it); the selected file stays selected.
+function refreshFiles(){if(document.activeElement!==$('files')&&!document.hidden)loadFiles(false,true).catch(()=>{})}
+setInterval(refreshFiles,5000);window.addEventListener('focus',refreshFiles);$('files').addEventListener('blur',refreshFiles);
+document.addEventListener('visibilitychange',refreshFiles);
 window.onresize=render;init();
 </script></body></html>"""
 
